@@ -268,8 +268,10 @@ host has no Android NDK/cmake/ninja and iDroid's app data on the phone has no fi
   makes the accelerator present (independent of `--gpu`/`--gpu-record`).
 * `CMakeLists.txt` — adds `kernel/native_adreno.cpp`.
 
-Not done yet: the iOS arm64e `NativeAdrenoMetal.bundle` build script and its staging
-(bundle + `NativeAdrenoMetal.publish` beside it), `BO_IMPORT` for IOSurface-backed
-drawables, app-side `Gpu.java`/packaging changes, and the first on-device boot test
-(needs an iDroid app install with firmware set up on the phone).
+Bundle build and staging are now written too (see `PHASE1-BUNDLE-AND-APP.md`):
+`scripts/build-native-metal-bundle.sh` builds the iOS and macOS `NativeAdrenoMetal.bundle`
+on a Mac, `scripts/build-apk.sh` packs them, and `Gpu.java` stages the right one plus the
+publish marker and boots ikernel with `--gpu-kgsl` when a `gpu-native-metal` file sits
+beside the root. Still not done: `BO_IMPORT` for IOSurface-backed drawables, the first
+real bundle build / on-device boot test (needs a Mac and an iDroid install with firmware).
 

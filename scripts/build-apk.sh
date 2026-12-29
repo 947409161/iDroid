@@ -146,6 +146,23 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
 else
   echo "build-apk.sh: no build/gpu: the app will draw on the CPU, where that is chosen"
 fi
+# NativeMetal's own Metal driver on KGSL (experimental, ikernel --gpu-kgsl): the bundles
+# scripts/build-native-metal-bundle.sh makes, packed whenever they exist, with or without
+# gpu-host. Gpu.java stages them and adds the publish marker when `gpu-native-metal` is set.
+if [ -d build/gpu/native-metal/bundle-ios/NativeAdrenoMetal.bundle ] || [ -d build/gpu/native-metal/bundle-mac/NativeAdrenoMetal.bundle ]; then
+  NM_ASSETS=""
+  if [ -d build/gpu/native-metal/bundle-ios/NativeAdrenoMetal.bundle ]; then
+    mkdir -p "$O/assets/gpu-native-metal"
+    cp -R build/gpu/native-metal/bundle-ios/NativeAdrenoMetal.bundle "$O/assets/gpu-native-metal/"
+    NM_ASSETS="$NM_ASSETS assets/gpu-native-metal"
+  fi
+  if [ -d build/gpu/native-metal/bundle-mac/NativeAdrenoMetal.bundle ]; then
+    mkdir -p "$O/assets/gpu-native-metal-mac"
+    cp -R build/gpu/native-metal/bundle-mac/NativeAdrenoMetal.bundle "$O/assets/gpu-native-metal-mac/"
+    NM_ASSETS="$NM_ASSETS assets/gpu-native-metal-mac"
+  fi
+  (cd "$O" && zip -q -r base.apk $NM_ASSETS)
+fi
 # The firmware's preparation on the device (tools/fwprep, Go with cgo for LZFSE): what the
 # app's first-run guide runs after the download (app/src/.../FirmwareInstall.java).
 if command -v go >/dev/null; then
