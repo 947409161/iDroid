@@ -212,8 +212,35 @@ final class Gpu {
      * (iPad), and otherwise after gpu-host is listening and before inspecting root state
      * (wallpaper cache and camera provider) so guest preparation can overlap Vulkan startup.
      */
+    /** NativeMetal's own Metal driver on KGSL (experimental): a file `gpu-native-metal`
+     * beside the root asks for it. Stages NativeAdrenoMetal.bundle plus its publish marker
+     * beside it and boots ikernel with --gpu-kgsl; no gpu-host, no Vulkan, no gpu-host.log.
+     * See gpu/native-metal/PHASE1-BUNDLE-AND-APP.md. */
+    private static Launch nativeMetal(Context c, File home) {
+        DriverPolicy policy = DriverPolicy.current(c, home);
+        Device device = policy.device;
+        File dst = new File(home, "root/System/Library/Extensions/NativeAdrenoMetal.bundle");
+        try {
+            if (!installBundle(c, device == Device.MAC ? NATIVE_METAL_MAC_BUNDLE : NATIVE_METAL_BUNDLE, dst)) {
+                Log.w(TAG, "gpu-native-metal is set but the package carries no NativeAdrenoMetal bundle");
+                return Launch.NONE;
+            }
+            // nm_check_publish_marker(): NativeAdrenoMetal.publish beside the bundle.
+            File marker = new File(dst.getParentFile(), "NativeAdrenoMetal.publish");
+            if (!marker.exists()) marker.createNewFile();
+        } catch (IOException e) {
+            Log.w(TAG, "cannot stage the NativeAdrenoMetal bundle", e);
+            return Launch.NONE;
+        }
+        List<String> options = new ArrayList<>();
+        Collections.addAll(options, "--gpu-kgsl", "/dev/kgsl-3d0");
+        return new Launch(null, options);
+    }
+
     static Launch start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter,
             boolean enableCamera, Runnable beforeOptions) {
+        // Checked before anything that needs a host: this path runs no gpu-host.
+        if (new File(home, "gpu-native-metal").exists()) return nativeMetal(c, home);
         if (!supportsHost()) return Launch.NONE;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
@@ -223,26 +250,6 @@ final class Gpu {
         try {
             DriverPolicy policy = DriverPolicy.current(c, home);
             Device device = policy.device;
-            // NativeMetal's driver on KGSL instead of reims-vgpu/Vulkan (experimental): a file
-            // `gpu-native-metal` beside the root asks for it; no gpu-host runs on this path
-            // (ikernel draws through /dev/kgsl-3d0 and shows frames the panel-link way).
-            if (new File(home, "gpu-native-metal").exists()) {
-                File nmDst = new File(home, "root/System/Library/Extensions/NativeAdrenoMetal.bundle");
-                if (installBundle(c, device == Device.MAC ? NATIVE_METAL_MAC_BUNDLE : NATIVE_METAL_BUNDLE, nmDst)) {
-                    // nm_check_publish_marker(): NativeAdrenoMetal.publish beside the bundle.
-                    File marker = new File(nmDst.getParentFile(), "NativeAdrenoMetal.publish");
-                    try {
-                        if (!marker.exists()) marker.createNewFile();
-                    } catch (IOException e) {
-                        Log.w(TAG, "cannot make " + marker, e);
-                    }
-                    List<String> nmOptions = new ArrayList<>();
-                    Collections.addAll(nmOptions, "--gpu-kgsl", "/dev/kgsl-3d0");
-                    return new Launch(null, nmOptions);
-                }
-                Log.w(TAG, "gpu-native-metal is set but the package carries no NativeAdrenoMetal bundle");
-                return Launch.NONE;
-            }
             File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
             String bundleAsset = device == Device.WATCH ? WATCH_BUNDLE : device == Device.MAC ? MAC_BUNDLE : BUNDLE;
             if (device.tvos() || device == Device.VISION) {

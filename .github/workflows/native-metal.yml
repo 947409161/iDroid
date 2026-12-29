@@ -1,12 +1,17 @@
-# Builds the NativeMetal path's two halves without a local Mac:
-#   * `bundle`  — NativeAdrenoMetal.bundle for iOS and macOS, from UniXNU/NativeMetal, on a
-#                 macOS runner with Xcode (scripts/build-native-metal-bundle.sh);
-#   * `ikernel` — the ikernel with kernel/native_adreno.cpp (--gpu-kgsl), with the Android NDK.
-# Artifacts: `native-metal-bundle` (build/gpu/native-metal/bundle-{ios,mac}) and `ikernel`.
+# Builds the NativeMetal path end to end on GitHub-hosted runners:
+#   * `bundle`  — NativeAdrenoMetal.bundle for iOS and macOS, from UniXNU/NativeMetal, on the
+#                 Xcode 27 runner (scripts/build-native-metal-bundle.sh);
+#   * `ikernel` — the ikernel with kernel/native_adreno.cpp (--gpu-kgsl), with the Android NDK;
+#   * `apk`     — an installable, debuggable iDroid APK carrying that ikernel and the bundles
+#                 as assets/gpu-native-metal{,-mac} (scripts/build-apk.sh), artifact idroid-apk.
+#
+# Enable NativeMetal in the app: put an empty file `gpu-native-metal` beside the root
+# (/data/user/0/dev.idroid.panel/files/gpu-native-metal) and boot; Gpu.java stages
+# NativeAdrenoMetal.bundle + NativeAdrenoMetal.publish and runs ikernel with --gpu-kgsl.
 #
 # Without NM_MESA_SRC/NM_MESA_BUILD the bundle is built -DNM_V2_NO_AIR_COMPILER=1: the
 # device/Metal plumbing works, shader compilation does not. To link the AIR compiler, build
-# the pinned Mesa 85fda3b36405 for macOS first and set those two variables here.
+# the pinned Mesa 85fda3b36405 for macOS first and set those two variables in `bundle`.
 name: NativeMetal
 
 on:
@@ -35,7 +40,7 @@ env:
 jobs:
   bundle:
     name: NativeAdrenoMetal.bundle (iOS + macOS)
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +56,6 @@ jobs:
           rustup default stable
           rustc --version
           cargo --version
-          ls /Applications | grep -i xcode || true
           xcrun --sdk iphoneos --show-sdk-version || true
           xcrun --sdk macosx --show-sdk-version || true
       - name: Build bundles
@@ -94,4 +98,60 @@ jobs:
         with:
           name: ikernel
           path: build/android/ikernel
+          if-no-files-found: error
+
+  apk:
+    name: APK (NativeAdrenoMetal bundle + ikernel)
+    needs: [ikernel, bundle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: ikernel
+          path: build/android
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-metal-bundle
+          path: build/gpu/native-metal
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - name: Toolchains
+        run: |
+          set -e
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$NDK" ] || yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
+          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-37.0" >/dev/null
+          test -f "$JAR"
+          if [ ! -d "$ANDROID_HOME/build-tools" ] || [ -z "$(ls -A "$ANDROID_HOME/build-tools" 2>/dev/null)" ]; then
+            yes | "$SDKMANAGER" "build-tools;37.0.0" >/dev/null || true
+          fi
+          ls -d "$ANDROID_HOME"/build-tools/*
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build zip
+          javac -version
+      - name: APK
+        run: |
+          chmod +x build/android/ikernel || true
+          ls -l build/android/ikernel
+          ls -l build/gpu/native-metal/bundle-ios/NativeAdrenoMetal.bundle/NativeAdrenoMetal \
+                build/gpu/native-metal/bundle-mac/NativeAdrenoMetal.bundle/Contents/MacOS/NativeAdrenoMetal
+          scripts/build-apk.sh | tee build/apk.log
+          ls -l build/apk/idroid.apk
+          unzip -l build/apk/idroid.apk | grep -E 'gpu-native-metal|libikernel' || true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: idroid-apk
+          path: build/apk/idroid.apk
           if-no-files-found: error
