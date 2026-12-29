@@ -30,6 +30,7 @@
 #include "fsevents.h"
 #include "sensors.h"
 #include "gpu.h"
+#include "native_adreno.h"
 #include "home_cores.h"
 #include "hostlink.h"
 #include "identity.h"
@@ -119,6 +120,7 @@ int main(int argc, char** argv) {
   const char* display = nullptr;
   const char* gpu_record = nullptr;
   const char* gpu_host = nullptr;
+  const char* gpu_kgsl = nullptr;
   const char* scratch = nullptr;
   const char* fold_volume = nullptr;
   const char* battery_socket = nullptr;
@@ -240,6 +242,9 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--no-frame-pace")) iokit::g_frame_pace = false;
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+    else if (!strcmp(argv[i], "--gpu-kgsl")) {
+      gpu_kgsl = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "/dev/kgsl-3d0";
+    }
     else if (!strcmp(argv[i], "--gpu-only") && i + 1 < argc) gpu::allow_only(argv[++i]);
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
@@ -409,6 +414,7 @@ int main(int argc, char** argv) {
   iokit::init_input();
   // A GPU device recorded on a host: the accelerator Metal finds answers for it.
   if (gpu_host ? !gpu::use_host(gpu_host) : gpu_record && !gpu::use_record(gpu_record)) exit(2);
+  if (gpu_kgsl && !native_adreno::use(gpu_kgsl)) exit(2);
   // A boot: CoreVideo's rows at the alignment IOSurface's are, before cfprefsd starts.
   if (first_pid == 1) gpu::write_corevideo_alignment();
   vm::reserve_all();

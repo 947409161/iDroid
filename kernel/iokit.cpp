@@ -2,6 +2,7 @@
 
 #include "identity.h"
 #include "iokit.h"
+#include "native_adreno.h"
 
 #include <sys/mman.h>
 #include <sys/random.h>
@@ -985,11 +986,13 @@ void add_virtual_services() {
   n.name = n.cls = "RgfxAccelerator";
   n.chain = {"RgfxAccelerator", "IOGPU", gpu::kServiceClass, "IOGraphicsAccelerator2",
              "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"};
+  const bool native_metal = native_adreno::present();
   n.props.dict = {{"IOClass", str("RgfxAccelerator")},
                   {"IOProviderClass", str("IOResources")},
                   {"IOMatchCategory", str(gpu::kServiceClass)},
-                  {"MetalPluginName", str("reims-graphics")},
-                  {"MetalPluginClassName", str("RgfxMetalDevice")},
+                  {"MetalPluginName", str(native_metal ? "NativeAdrenoMetal" : "reims-graphics")},
+                  {"MetalPluginClassName",
+                   str(native_metal ? "NativeAdrenoMetalDevice" : "RgfxMetalDevice")},
                   {"IOGLESBundleName", str("AppleMetalGLRenderer")},
                   {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
                   {"IOGLESDefaultUseMetal", flag(true)},
@@ -6947,6 +6950,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       Connection& c = *conn;
       const Node& n = g_nodes[c.node];
       uint32_t mtype = rd.u32();
+      if (c.type == 0x4147u) {  // NativeMetal's client: BO CPU view by BO_CPU_MAP token
+        uint64_t addr = 0, size = 0;
+        const int32_t r = native_adreno::map_memory(mtype, &addr, &size);
+        if (r) { out.ret = r; return true; }
+        out.u64(addr);
+        out.u64(size);
+        return true;
+      }
       if (c.type == kHidFastPathClientType) {
         if (mtype != 0) { out.ret = kIOReturnUnsupported; return true; }
         if (!c.fast_path) {
@@ -7046,6 +7057,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       return true;
     }
     case 2864:  // io_connect_unmap_memory_from_task: the queue stays (one client, one mapping)
+      if (conn && conn->type == 0x4147u) {
+        const uint32_t mtype = rd.u32();
+        native_adreno::unmap_memory(mtype);
+        return true;
+      }
       if (conn) release_fast_path(*conn);
       return true;
     case 2818: case 2867:  // io_connect_set_notification_port(_64)(type, port, reference)

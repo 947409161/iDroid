@@ -30,6 +30,7 @@
 #include "iosurface.h"
 #include "log.h"
 #include "memobj.h"
+#include "native_adreno.h"
 #include "path.h"
 #include "pidfd.h"
 #include "shm.h"
@@ -1930,7 +1931,7 @@ bool use_host(const char* socket_path) {
   return ok;
 }
 
-bool present() { return g_present; }
+bool present() { return g_present || native_adreno::present(); }
 bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
   if (!g_present || g_vendor_id == 0) return false;
   if (vendor_id) *vendor_id = g_vendor_id;
@@ -2037,6 +2038,7 @@ bool kept_from_here() {
 }
 
 int32_t open(uint32_t type) {
+  if ((type & 0xFFFFu) == 0x4147u) return native_adreno::open(type);  // NativeMetal's 'AG' client
   if (!g_present) return kIOReturnUnsupported;
   if (type == kRgfxClient) {
     std::lock_guard<std::mutex> hold(g_lock);
@@ -2048,6 +2050,10 @@ int32_t open(uint32_t type) {
 }
 
 void close(uint32_t type) {
+  if ((type & 0xFFFFu) == 0x4147u) {
+    native_adreno::close(type);
+    return;
+  }
   if (type != kRgfxClient) return;
   std::lock_guard<std::mutex> hold(g_lock);
   if (g_opens > 0) g_opens--;
@@ -2071,6 +2077,7 @@ void close(uint32_t type) {
 }
 
 void reset() {
+  native_adreno::reset();
   {
     std::lock_guard<std::mutex> hold(g_calls_lock);
     g_calls = {};
@@ -2088,6 +2095,7 @@ void reset() {
 }
 
 void before_fork() {
+  native_adreno::before_fork();
   // Keep pool/region mapping publication and teardown on one side of fork (before vm::before_fork).
   g_lock.lock();
   g_plain_lock.lock();
@@ -2096,6 +2104,7 @@ void before_fork() {
 }
 
 void after_fork(bool child) {
+  native_adreno::after_fork(child);
   g_ram_lock.unlock();
   if (child) close_plain();
   g_plain_lock.unlock();
@@ -2432,6 +2441,8 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
                const std::string& struct_in, uint64_t struct_out_max, std::span<uint64_t> out,
                std::vector<uint8_t>& struct_out) {
   struct_out.clear();
+  if ((type & 0xFFFFu) == 0x4147u)
+    return native_adreno::method(selector, struct_in, struct_out_max, struct_out);
   if (!g_present) return kIOReturnUnsupported;
 
   if (type != kRgfxClient) {
