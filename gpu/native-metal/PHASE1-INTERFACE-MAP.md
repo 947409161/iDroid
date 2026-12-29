@@ -276,6 +276,32 @@ Bundle build and staging are now written too (see `PHASE1-BUNDLE-AND-APP.md`):
 `scripts/build-native-metal-bundle.sh` builds the iOS and macOS `NativeAdrenoMetal.bundle`
 on a Mac, `scripts/build-apk.sh` packs them, and `Gpu.java` stages the right one plus the
 publish marker and boots ikernel with `--gpu-kgsl` when a `gpu-native-metal` file sits
-beside the root. Still not done: the first real bundle build / on-device boot test (needs
-a Mac and an iDroid install with firmware).
+beside the root.
+
+**On-device test of the client itself (2026-12-29, MEIZU 21 Note, run as su):**
+`gpu/native-metal/tests/kgsl_client_test/` compiles the unmodified
+`kernel/native_adreno.cpp` against stub `log.h`/`vm.h` (the "guest" address space is
+just the test process) into a static aarch64 binary, feeds the ABI calls in the exact
+tunnel framing (`[u32 'NTNL'][u32 method][payload]`) and runs it against the phone's real
+`/dev/kgsl-3d0`:
+
+```
+$ /data/local/tmp/kgsl_client_test
+PASS use(/dev/kgsl-3d0)                 PASS present()
+PASS selector probe (method 0xFFFFFFFF)
+PASS QUERY                              max_bo=0x80000000 flags=0x4f
+PASS GET_DEVICE_INFO (chip 0x43050a01)  gmem=3145728 gmem_base=0x1000000 hbb=16 swizzle=6 ubwc_ver=4
+PASS BO_ALLOC 64 KiB / BO_MAP (iova=0x4000000000) / BO_CPU_MAP / map_memory(token)
+PASS SUBMIT (NOP IB, fence=0x2e00000001) / WAIT_FENCE / GET_TIMESTAMP (ticks=1)
+PASS BO_IMPORT (page aligned, iova=0x4000010000)
+PASS BO_IMPORT (address+512, iova=0x4000010200 = delta folded in) / BO_MAP / BO_FREE
+ALL PASSED (0 failures)
+```
+
+So the KGSL sequences, wire struct layouts, tunnel framing, fence encoding and BO_IMPORT
+delta handling of the ikernel client are exercised on the real GPU driver (a 4-dword
+CP NOP IB submitted and waited on through `GPU_COMMAND`). What remains unverified is the
+ikernel integration itself (fork/`vm::allocate` guest mappings, actual IOSurface mappings,
+the Metal bundle and a full iOS/macOS boot), which needs the bundle built on a Mac and an
+iDroid install with firmware.
 
