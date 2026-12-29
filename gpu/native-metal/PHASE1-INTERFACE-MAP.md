@@ -256,8 +256,12 @@ host has no Android NDK/cmake/ninja and iDroid's app data on the phone has no fi
     KGSL context per queue, default context lazily), BO_CPU_MAP/UNMAP (token),
     GET_DEVICE_INFO (A740 from KGSL props), SET_PRIORITY (no-op), NOTE (no-op),
     SUBMIT_MANIFEST / SUBMIT_MANIFEST_FLEX (parsed, submitted as SUBMIT),
-    GET_SURFACE_GEN (0). `BO_IMPORT` returns `kIOReturnUnsupported` and `HOST_IMPORT` /
-    `STATUS_PAGE` are not advertised.
+    GET_SURFACE_GEN (0), BO_IMPORT (below). `STATUS_PAGE` is not advertised.
+  - BO_IMPORT: the guest's own mapped pages (IOSurface / pool blocks) imported to KGSL by
+    ADDR at `address & ~0xFFF`, with the leading-page delta folded into the iova BO_MAP
+    returns (`map_iova = kgsl_gpuaddr + delta`); `HOST_IMPORT` is now advertised. CPU
+    mapping (BO_CPU_MAP / IOConnectMapMemory64) is refused for imported BOs, as the guest
+    already maps those pages.
 * `kernel/gpu.{h,cpp}` — hooks: `open/close/method` route connect type `0x4147` to the new
   client, `present()` is true when either the reims device or the NativeAdreno client is
   present, `reset()`/`before_fork()`/`after_fork()` forward to it.
@@ -272,6 +276,6 @@ Bundle build and staging are now written too (see `PHASE1-BUNDLE-AND-APP.md`):
 `scripts/build-native-metal-bundle.sh` builds the iOS and macOS `NativeAdrenoMetal.bundle`
 on a Mac, `scripts/build-apk.sh` packs them, and `Gpu.java` stages the right one plus the
 publish marker and boots ikernel with `--gpu-kgsl` when a `gpu-native-metal` file sits
-beside the root. Still not done: `BO_IMPORT` for IOSurface-backed drawables, the first
-real bundle build / on-device boot test (needs a Mac and an iDroid install with firmware).
+beside the root. Still not done: the first real bundle build / on-device boot test (needs
+a Mac and an iDroid install with firmware).
 

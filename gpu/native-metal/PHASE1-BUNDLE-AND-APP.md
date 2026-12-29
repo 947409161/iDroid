@@ -96,9 +96,10 @@ unless those directories exist, so a missing build changes nothing.
 
 1. Build the bundles on a Mac (above) and put them in the APK; set `gpu-native-metal` and
    boot with an iDroid install that has firmware prepared.
-2. `BO_IMPORT` (IOSurface pages → BO) is still unimplemented in ikernel
-   (`kernel/native_adreno.cpp` returns `kIOReturnUnsupported`; `HOST_IMPORT` is not
-   advertised), so Metal will not yet be able to texture from IOSurface-backed drawables —
-   the first boot will at best enumerate the device and run buffer-only work.
+2. `BO_IMPORT` (IOSurface / pool pages → BO) is in `kernel/native_adreno.cpp`: it ADDR
+   imports the guest's own mapped pages at the page holding `address`, returns
+   `iova = kgsl_gpuaddr + delta` from BO_MAP, and advertises `HOST_IMPORT`; CPU mapping of
+   imported BOs is refused (the guest already maps them). Untested on a real boot — if the
+   first boot faults on imported textures, check this path first.
 3. First-boot diagnostics: `ikernel --gpu-kgsl` logs `native_adreno:` lines on KGSL open,
-   a chip-id mismatch, `GPU_COMMAND` errno, and the one-time `BO_IMPORT not implemented`.
+   a chip-id mismatch, `GPU_COMMAND` errno, and a failed `BO_IMPORT` (with its address).

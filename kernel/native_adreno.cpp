@@ -91,6 +91,7 @@ enum Method : uint32_t {
   kGetSurfaceGen = 20,
   kSubmitManifestFlex = 21,
 };
+constexpr uint32_t kParamsHostImport = 1;
 constexpr uint32_t kParamsOwnedCoherent = 2;
 constexpr uint32_t kParamsMemoryPressure = 4;
 constexpr uint32_t kParamsSubmitManifest = 8;
@@ -269,7 +270,9 @@ struct Bo {
   uint64_t handle = 0;
   uint64_t offset = 0;      // in the BO RAM memfd
   uint64_t size = 0;        // page-aligned bytes
-  uint64_t gpuaddr = 0;     // KGSL-assigned GPU VA (what BO_MAP returns)
+  uint64_t gpuaddr = 0;     // KGSL-assigned GPU VA of the imported range
+  uint64_t map_iova = 0;    // what BO_MAP returns: gpuaddr, or + leading delta for imports
+  bool imported = false;    // range imported from the guest (IOSurface pages), no BO RAM
   uint32_t kgsl_id = 0;     // KGSL gpuobj id
   uint32_t token = 0;       // BO_CPU_MAP token (also the map_memory type)
   void* host = nullptr;     // this process's mapping of the pages, imported by ADDR
@@ -641,8 +644,8 @@ int32_t method(uint32_t selector, const std::string& struct_in, uint64_t struct_
       if (abi_version != kAbiVersion) return kIOReturnUnsupported;
       input_bits = 48;
       output_bits = 40;
-      flags = kParamsOwnedCoherent | kParamsMemoryPressure | kParamsSubmitManifest |
-              kParamsSubmitManifestFlex;
+      flags = kParamsHostImport | kParamsOwnedCoherent | kParamsMemoryPressure |
+              kParamsSubmitManifest | kParamsSubmitManifestFlex;
       max_bo = kMaxBoBytes;
       put<uint32_t>(struct_out, abi_version);
       put<uint32_t>(struct_out, input_bits);
@@ -700,8 +703,10 @@ int32_t method(uint32_t selector, const std::string& struct_in, uint64_t struct_
       bo.offset = offset;
       bo.size = size;
       bo.gpuaddr = info.gpuaddr;
+      bo.map_iova = info.gpuaddr;
       bo.kgsl_id = imp.id;
       bo.host = host;
+      bo.imported = false;
       const uint64_t handle = bo.handle;
       g_bos.emplace(handle, bo);
       g_memfd_size = offset + size;
@@ -724,7 +729,7 @@ int32_t method(uint32_t selector, const std::string& struct_in, uint64_t struct_
       if (permissions == 0) return kIOReturnBadArgument;
       auto it = g_bos.find(handle);
       if (it == g_bos.end()) return kIOReturnBadArgument;
-      put<uint64_t>(struct_out, it->second.gpuaddr);
+      put<uint64_t>(struct_out, it->second.map_iova ? it->second.map_iova : it->second.gpuaddr);
       return 0;
     }
     case kBoFree: {
@@ -840,6 +845,7 @@ int32_t method(uint32_t selector, const std::string& struct_in, uint64_t struct_
       auto it = g_bos.find(handle);
       if (it == g_bos.end()) return kIOReturnBadArgument;
       Bo& bo = it->second;
+      if (bo.imported) return kIOReturnUnsupported;  // guest already maps those pages
       if (bo.token == 0) {
         bo.token = g_next_token++;
         if (bo.token == 0 || bo.token == kStatusPageMemType) bo.token = g_next_token++;
@@ -885,14 +891,53 @@ int32_t method(uint32_t selector, const std::string& struct_in, uint64_t struct_
       return 0;
     }
     case kBoImport: {
-      // IOSurface pages -> BO needs the guest VA's IOSurface/surface RAM lookup and a
-      // range import; not advertised (HOST_IMPORT off) until that is wired.
-      static bool said = false;
-      if (!said) {
-        said = true;
-        logf("native_adreno: BO_IMPORT not implemented yet");
+      // The guest's own pages (an IOSurface's mapping, a pool block, ...) as a BO: KGSL
+      // ADDR import pins this process's pages at `address` (the guest's address space is
+      // this process's), covering the page holding `address` plus the bytes asked for.
+      if (plen < 16 || struct_out_max < 8) return kIOReturnBadArgument;
+      uint64_t address = 0, bytes = 0;
+      memcpy(&address, payload, 8);
+      memcpy(&bytes, payload + 8, 8);
+      if (address == 0 || bytes == 0 || bytes > kMaxBoBytes) return kIOReturnBadArgument;
+      const uint64_t base = address & ~4095ull;
+      const uint64_t delta = address - base;
+      if (delta > kMaxBoBytes || bytes > kMaxBoBytes - delta - 4096) return kIOReturnBadArgument;
+      const uint64_t size = align_up(bytes + delta, 4096);
+      if (vm::is_free(base, size)) return kIOReturnBadArgument;  // nothing mapped there
+      KgslGpuobjImportUseraddr priv{base};
+      KgslGpuobjImport imp{};
+      imp.priv = reinterpret_cast<uint64_t>(&priv);
+      imp.priv_len = size;
+      imp.flags = kMemFlagsIocoherent | (kCacheModeWriteback << kCacheModeShift);
+      imp.type = kMemTypeAddr;
+      if (kgsl_ioctl(g_fd, kIoctlGpuobjImport, &imp) != 0) {
+        const int e = errno;
+        logf("native_adreno: BO_IMPORT 0x%llx+%llu: errno %d", static_cast<unsigned long long>(address),
+             static_cast<unsigned long long>(bytes), e);
+        return errno_to_ioreturn(e);
       }
-      return kIOReturnUnsupported;
+      KgslGpuobjInfo info{};
+      info.id = imp.id;
+      if (kgsl_ioctl(g_fd, kIoctlGpuobjInfo, &info) != 0) {
+        const int e = errno;
+        KgslGpuobjFree f{};
+        f.id = imp.id;
+        kgsl_ioctl(g_fd, kIoctlGpuobjFree, &f);
+        return errno_to_ioreturn(e);
+      }
+      Bo bo;
+      bo.handle = g_next_handle++;
+      bo.offset = 0;
+      bo.size = size;
+      bo.gpuaddr = info.gpuaddr;
+      bo.map_iova = info.gpuaddr + delta;
+      bo.kgsl_id = imp.id;
+      bo.host = nullptr;
+      bo.imported = true;
+      const uint64_t handle = bo.handle;
+      g_bos.emplace(handle, bo);
+      put<uint64_t>(struct_out, handle);
+      return 0;
     }
     case kSetPriority: {
       if (plen < 8) return kIOReturnBadArgument;
