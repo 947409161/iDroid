@@ -103,3 +103,30 @@ unless those directories exist, so a missing build changes nothing.
    first boot faults on imported textures, check this path first.
 3. First-boot diagnostics: `ikernel --gpu-kgsl` logs `native_adreno:` lines on KGSL open,
    a chip-id mismatch, `GPU_COMMAND` errno, and a failed `BO_IMPORT` (with its address).
+
+## 5. Building on GitHub Actions (no local Mac needed)
+
+`.github/workflows/native-metal.yml` (manual `workflow_dispatch`, or push touching the
+NativeMetal files) has two jobs:
+
+* `bundle` — `macos-latest`: checks out this repo and `UniXNU/NativeMetal` beside it as
+  `nativemetal/`, installs a nightly Rust with `rust-src` (the arm64e tier-3 staticlib
+  falls back to `cargo +nightly -Z build-std`), runs
+  `NM_SRC=$PWD/nativemetal scripts/build-native-metal-bundle.sh ios macos`, uploads
+  `build/gpu/native-metal/bundle-ios` + `bundle-mac` as artifact **native-metal-bundle**.
+  The script derives the deployment target from the runner's SDK (`xcrun --show-sdk-version`,
+  override `NM_MIN_OS`); if that SDK is older than 27, some Metal 4 / private SPI symbols
+  in `NativeAdrenoMetalV2.mm` may need a runner with the Xcode 27 image (`runs-on` change).
+  `NM_MESA_SRC`/`NM_MESA_BUILD` are not set in the workflow, so this build is
+  `-DNM_V2_NO_AIR_COMPILER=1` (no AIR shader compiler) — add a Mesa 85fda3b36405 macOS
+  build and those two env vars to link the compiler.
+* `ikernel` — `ubuntu-24.04`: `android-actions/setup-android`, NDK 29.0.14206865,
+  cmake/ninja, `scripts/build.sh`, uploads `build/android/ikernel` as artifact **ikernel**.
+
+To run it on a fork (no push access from here): commit/push the branch, enable Actions in
+the fork, run the **NativeMetal** workflow by hand, then download the two artifacts.
+Making an installable APK end to end still needs the normal `APK` workflow (it packs the
+bundles through `scripts/build-apk.sh` after `build-native-metal-bundle.sh` has produced
+them; upstream's `ios` job runs on the `xcode-27` runner label, which a personal fork may
+not have — the artifacts above can also be dropped into that build or an
+already-built APK's `assets/gpu-native-metal*` + `lib/arm64-v8a/libikernel.so`).

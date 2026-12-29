@@ -1,0 +1,94 @@
+# Builds the NativeMetal path's two halves without a local Mac:
+#   * `bundle`  — NativeAdrenoMetal.bundle for iOS and macOS, from UniXNU/NativeMetal, on a
+#                 macOS runner with Xcode (scripts/build-native-metal-bundle.sh);
+#   * `ikernel` — the ikernel with kernel/native_adreno.cpp (--gpu-kgsl), with the Android NDK.
+# Artifacts: `native-metal-bundle` (build/gpu/native-metal/bundle-{ios,mac}) and `ikernel`.
+#
+# Without NM_MESA_SRC/NM_MESA_BUILD the bundle is built -DNM_V2_NO_AIR_COMPILER=1: the
+# device/Metal plumbing works, shader compilation does not. To link the AIR compiler, build
+# the pinned Mesa 85fda3b36405 for macOS first and set those two variables here.
+name: NativeMetal
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, workspace/native-metal-phase1]
+    paths:
+      - 'kernel/native_adreno.*'
+      - 'kernel/gpu.cpp'
+      - 'kernel/iokit.cpp'
+      - 'kernel/main.cpp'
+      - 'CMakeLists.txt'
+      - 'gpu/native-metal/**'
+      - 'scripts/build-native-metal-bundle.sh'
+      - 'scripts/build-apk.sh'
+      - 'app/src/dev/idroid/panel/Gpu.java'
+      - '.github/workflows/native-metal.yml'
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  bundle:
+    name: NativeAdrenoMetal.bundle (iOS + macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: UniXNU/NativeMetal
+          path: nativemetal
+      - name: Toolchain
+        run: |
+          # arm64e are Rust tier-3 targets: a nightly with rust-src builds their std
+          # (the script retries with `cargo +nightly ... -Z build-std` on failure).
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup default stable
+          rustc --version
+          cargo --version
+          ls /Applications | grep -i xcode || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          xcrun --sdk macosx --show-sdk-version || true
+      - name: Build bundles
+        env:
+          NM_SRC: ${{ github.workspace }}/nativemetal
+          OUT: build/gpu/native-metal
+        run: |
+          bash scripts/build-native-metal-bundle.sh ios macos
+          find build/gpu/native-metal/bundle-ios build/gpu/native-metal/bundle-mac -maxdepth 4 \
+            -type f -exec ls -l {} +
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-metal-bundle
+          path: |
+            build/gpu/native-metal/bundle-ios
+            build/gpu/native-metal/bundle-mac
+          if-no-files-found: error
+
+  ikernel:
+    name: ikernel (--gpu-kgsl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: android-actions/setup-android@v3
+      - name: NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake
+          cmake --version | head -1
+      - name: Build ikernel
+        run: |
+          export ANDROID_NDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/${NDK_VERSION}"
+          scripts/build.sh
+          ls -l build/android/ikernel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ikernel
+          path: build/android/ikernel
+          if-no-files-found: error

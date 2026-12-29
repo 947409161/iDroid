@@ -95,8 +95,14 @@ build_ffi() {
     return 1
   fi
   local tdir="${CARGO_TARGET_DIR:-$OUT/cargo}"
-  "$CARGO" build --manifest-path "$NM/Cargo.toml" -p native-metal-v2-ffi --release --target "$t" \
-    --target-dir "$tdir" >/dev/null
+  if ! "$CARGO" build --manifest-path "$NM/Cargo.toml" -p native-metal-v2-ffi --release --target "$t" \
+      --target-dir "$tdir" >/dev/null 2>&1; then
+    # arm64e are tier-3 targets: no prebuilt std. With a nightly toolchain + rust-src,
+    # build std from source for it (rustup toolchain install nightly --component rust-src).
+    echo "  retry $t with nightly -Z build-std" >&2
+    "$CARGO" +nightly build --manifest-path "$NM/Cargo.toml" -p native-metal-v2-ffi --release \
+      --target "$t" --target-dir "$tdir" -Z build-std=std,panic_abort >/dev/null
+  fi
   echo "$tdir/$t/release/libnative_metal_v2_ffi.a"
 }
 
@@ -104,13 +110,19 @@ build_ffi() {
 build_arch() {
   local variant=$1 arch=$2 rtarget=$3 obj=$4
   mkdir -p "$obj"
-  local sdk
-  sdk=$(xcrun --sdk "$([ "$variant" = ios ] && echo iphoneos || echo macosx)" --show-sdk-path)
+  local sdkname sdk
+  sdkname=$([ "$variant" = ios ] && echo iphoneos || echo macosx)
+  sdk=$(xcrun --sdk "$sdkname" --show-sdk-path)
+  # NativeMetal targets iOS/macOS 27; use the runner's SDK version when it is older, or
+  # NM_MIN_OS to pin one (the guest runs 27.x).
+  local sdkver
+  sdkver=$(xcrun --sdk "$sdkname" --show-sdk-version 2>/dev/null || echo 27.0)
+  local min=${NM_MIN_OS:-$sdkver}
   local triple minver
   if [ "$variant" = ios ]; then
-    triple="$arch-apple-ios27.0"; minver="-miphoneos-version-min=27.0"
+    triple="$arch-apple-ios$min"; minver="-miphoneos-version-min=$min"
   else
-    triple="$arch-apple-macos27.0"; minver="-mmacosx-version-min=27.0"
+    triple="$arch-apple-macos$min"; minver="-mmacosx-version-min=$min"
   fi
 
   local includes=(
