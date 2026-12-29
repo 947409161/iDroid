@@ -1,0 +1,16 @@
+name: macos probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-26, macos-15, macos-15-intel, xcode-27]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 10
+    steps:
+      - run: |
+          sw_vers
+          xcodebuild -version || true
